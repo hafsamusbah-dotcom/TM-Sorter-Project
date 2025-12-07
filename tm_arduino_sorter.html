@@ -1,0 +1,148 @@
+<!DOCTYPE html>
+<html>
+<head>
+    <title>TM Arduino Sorter Control</title>
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <style>
+        body { font-family: Arial, sans-serif; text-align: center; margin-top: 20px; }
+        button {
+            padding: 10px 20px;
+            font-size: 16px;
+            margin: 5px;
+            cursor: pointer;
+        }
+        #label-container {
+            margin-top: 15px;
+            font-size: 18px;
+            color: #333;
+            font-weight: bold;
+        }
+    </style>
+</head>
+<body>
+
+    <h1>🗑️ Teachable Machine Sorter</h1>
+    <p>1. Start Model | 2. Connect Arduino | 3. Show Waste Item</p>
+
+    <button type="button" onclick="init()">Start Model</button>
+    
+    <div id="webcam-container"></div>
+    <div id="label-container">STATUS: Waiting for Model Start...</div>
+
+    <script src="https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@latest/dist/tf.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@teachablemachine/image@latest/dist/teachablemachine-image.min.js"></script>
+
+    <script type="text/javascript">
+        // **IMPORTANT FIX: URL path now matches your 'my model' folder name with a space**
+        const URL = "./mymodel/";  
+
+        let model, webcam, labelContainer, maxPredictions;
+        let port, writer; // Needed for Web Serial API connection
+        
+        // --- 1. FUNCTION: Sends the word command to Arduino ---
+        async function sendCommand(command) {
+            if (!writer) {
+                console.error("Arduino not connected or writer unavailable.");
+                return;
+            }
+            // Commands: PLASTIC, METAL, FOOD, HOME
+            const dataToSend = command.toUpperCase() + '\n';
+            const encoder = new TextEncoder();
+            const data = encoder.encode(dataToSend);
+            await writer.write(data);
+        }
+
+        // --- 2. FUNCTION: Connect to the Arduino via Web Serial ---
+        async function connectArduino() {
+            try {
+                port = await navigator.serial.requestPort();
+                // Baud rate MUST be 115200
+                await port.open({ baudRate: 115200 }); 
+                writer = port.writable.getWriter();
+                alert("Successfully Connected to Arduino! Click OK to continue.");
+                document.getElementById("label-container").innerHTML = "STATUS: CONNECTED & READY";
+                await sendCommand("HOME"); 
+            } catch (error) {
+                alert("Error connecting to Arduino. Ensure port is not busy.");
+                console.error('Connection Error:', error);
+            }
+        }
+        
+        // --- 3. CORE FUNCTION: Initialize Model and Webcam ---
+        async function init() {
+            const modelURL = URL + "model.json";
+            const metadataURL = URL + "metadata.json";
+            model = await tmImage.load(modelURL, metadataURL);
+            maxPredictions = model.getTotalClasses();
+
+            const flip = true; 
+            webcam = new tmImage.Webcam(200, 200, flip); 
+            await webcam.setup();
+            await webcam.play();
+            window.requestAnimationFrame(loop);
+
+            document.getElementById("webcam-container").appendChild(webcam.canvas);
+            labelContainer = document.getElementById("label-container");
+            for (let i = 0; i < maxPredictions; i++) {
+                labelContainer.appendChild(document.createElement("div"));
+            }
+            
+            // --- Dynamically add Connect and Reset buttons ---
+            const startButton = document.querySelector('button[onclick="init()"]');
+            
+            const connectButton = document.createElement('button');
+            connectButton.type = 'button';
+            connectButton.onclick = connectArduino;
+            connectButton.textContent = 'Connect to Arduino';
+            startButton.parentNode.insertBefore(connectButton, startButton.nextSibling);
+
+            const homeButton = document.createElement('button');
+            homeButton.type = 'button';
+            homeButton.onclick = () => sendCommand('HOME');
+            homeButton.textContent = 'Reset Flap (HOME)';
+            connectButton.parentNode.insertBefore(homeButton, connectButton.nextSibling);
+
+            startButton.disabled = true; 
+        }
+
+        // --- 4. CORE FUNCTION: The main prediction loop ---
+        async function loop() {
+            webcam.update();
+            await predict();
+            window.requestAnimationFrame(loop);
+        }
+
+        // --- 5. UPDATED PREDICT FUNCTION: Predict, Find Highest, and Send Command ---
+        async function predict() {
+            const prediction = await model.predict(webcam.canvas);
+            let highestProb = 0;
+            let classIndex = -1;
+            let classificationCommand = ""; 
+
+            // Find the highest confidence prediction
+            for (let i = 0; i < maxPredictions; i++) {
+                const classPrediction =
+                    prediction[i].className + ": " + prediction[i].probability.toFixed(2);
+                labelContainer.childNodes[i].innerHTML = classPrediction;
+
+                if (prediction[i].probability > highestProb) {
+                    highestProb = prediction[i].probability;
+                    classIndex = i;
+                }
+            }
+
+            // --- MAP INDEX TO YOUR ARDUINO COMMANDS ---
+            // Assuming your TM classes are PLASTIC (Index 0), METAL (Index 1), FOOD (Index 2)
+            if (classIndex === 0) classificationCommand = "PLASTIC"; 
+            else if (classIndex === 1) classificationCommand = "METAL"; 
+            else if (classIndex === 2) classificationCommand = "FOOD"; 
+
+            // Only send the command if confidence is high (e.g., > 80%)
+            if (highestProb > 0.8 && classificationCommand) {
+                await sendCommand(classificationCommand); 
+            }
+        }
+    </script>
+
+</body>
+</html>
